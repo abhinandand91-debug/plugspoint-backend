@@ -32,7 +32,9 @@ bookingsRouter.post('/', requireRole('DRIVER'), async (req, res) => {
 
   if (!stationId) return res.status(400).json({ error: 'stationId is required' });
 
-  const station = await prisma.station.findFirst({ where: { id: stationId, deletedAt: null } });
+  const station = await prisma.station.findFirst({
+    where: { id: stationId, deletedAt: null, status: 'PUBLISHED' },
+  });
   if (!station) return res.status(404).json({ error: 'Station not found' });
 
   if (!station.isAvailable) {

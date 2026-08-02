@@ -21,7 +21,7 @@ stationsRouter.get('/driver/stations', async (req, res) => {
   const compatibleWithProfile = req.query.compatibleWithProfile as string | undefined;
   const carryingOwnCharger = req.query.carryingOwnCharger === 'true';
 
-  let stations = await prisma.station.findMany({ where: { deletedAt: null } });
+  let stations = await prisma.station.findMany({ where: { deletedAt: null, status: 'PUBLISHED' } });
 
   if (lat !== undefined && lon !== undefined) {
     stations = stations.filter((s) => distanceKm(lat, lon, s.latitude, s.longitude) <= radiusKm);
@@ -65,7 +65,7 @@ stationsRouter.get('/chargers/nearby', async (req, res) => {
     return res.status(400).json({ error: 'lat and lng are required' });
   }
 
-  const stations = await prisma.station.findMany({ where: { deletedAt: null } });
+  const stations = await prisma.station.findMany({ where: { deletedAt: null, status: 'PUBLISHED' } });
   const nearby = stations
     .map((s) => ({ s, d: distanceKm(lat, lng, s.latitude, s.longitude) }))
     .filter(({ d }) => d <= radius)
@@ -93,6 +93,7 @@ stationsRouter.post('/host/stations', requireRole('HOST'), async (req, res) => {
 
   const {
     stationName,
+    description,
     address,
     pricePerKwh,
     isAvailable,
@@ -101,6 +102,12 @@ stationsRouter.post('/host/stations', requireRole('HOST'), async (req, res) => {
     latitude,
     longitude,
     imageUrl,
+    photos,
+    amenities,
+    is24x7,
+    openTime,
+    closeTime,
+    status,
   } = req.body ?? {};
 
   if (!stationName || pricePerKwh === undefined || latitude === undefined || longitude === undefined) {
@@ -109,10 +116,15 @@ stationsRouter.post('/host/stations', requireRole('HOST'), async (req, res) => {
       .json({ error: 'stationName, pricePerKwh, latitude and longitude are required' });
   }
 
+  if (status !== undefined && status !== 'DRAFT' && status !== 'PUBLISHED') {
+    return res.status(400).json({ error: 'status must be "DRAFT" or "PUBLISHED"' });
+  }
+
   const station = await prisma.station.create({
     data: {
       hostId: hostProfile.id,
       stationName,
+      description: description ?? '',
       address: address ?? '',
       pricePerKwh,
       isAvailable: isAvailable ?? true,
@@ -121,6 +133,15 @@ stationsRouter.post('/host/stations', requireRole('HOST'), async (req, res) => {
       latitude,
       longitude,
       imageUrl: imageUrl ?? null,
+      photos: Array.isArray(photos) ? photos : [],
+      amenities: Array.isArray(amenities) ? amenities : [],
+      is24x7: is24x7 ?? true,
+      openTime: openTime ?? null,
+      closeTime: closeTime ?? null,
+      // Defaults to PUBLISHED so hosts on older FE builds (which never send
+      // `status`) keep working exactly as before -- draft/publish is opt-in
+      // for FE builds that know about it.
+      status: status ?? 'PUBLISHED',
     },
   });
 
@@ -137,26 +158,92 @@ stationsRouter.put('/host/stations/:id', requireRole('HOST'), async (req, res) =
     return res.status(404).json({ error: 'Station not found' });
   }
 
-  const { stationName, address, pricePerKwh, chargerType, powerKw, latitude, longitude, imageUrl } =
-    req.body ?? {};
+  const {
+    stationName,
+    description,
+    address,
+    pricePerKwh,
+    isAvailable,
+    chargerType,
+    powerKw,
+    latitude,
+    longitude,
+    imageUrl,
+    photos,
+    amenities,
+    is24x7,
+    openTime,
+    closeTime,
+  } = req.body ?? {};
 
   const updated = await prisma.station.update({
     where: { id: station.id },
     data: {
       ...(stationName !== undefined ? { stationName } : {}),
+      ...(description !== undefined ? { description } : {}),
       ...(address !== undefined ? { address } : {}),
       ...(pricePerKwh !== undefined ? { pricePerKwh } : {}),
+      // Manual host pause/resume -- kept separate from the publish endpoint
+      // below, which controls draft/published visibility instead.
+      ...(isAvailable !== undefined ? { isAvailable } : {}),
       ...(chargerType !== undefined ? { chargerType } : {}),
       ...(powerKw !== undefined ? { powerKw } : {}),
       ...(latitude !== undefined ? { latitude } : {}),
       ...(longitude !== undefined ? { longitude } : {}),
       ...(imageUrl !== undefined ? { imageUrl } : {}),
+      ...(Array.isArray(photos) ? { photos } : {}),
+      ...(Array.isArray(amenities) ? { amenities } : {}),
+      ...(is24x7 !== undefined ? { is24x7 } : {}),
+      ...(openTime !== undefined ? { openTime } : {}),
+      ...(closeTime !== undefined ? { closeTime } : {}),
     },
   });
 
   res.json({
     ...serializeStation(updated),
     message: 'Station details updated successfully.',
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PATCH /api/v1/host/stations/{id}/publish — move a station from DRAFT to
+// PUBLISHED. Gated on the same required fields the Add Station form collects
+// (name, location, charger type, power, price) so a host can't publish a
+// half-finished listing by accident; everything else (photos, amenities,
+// hours) stays optional.
+// ---------------------------------------------------------------------------
+stationsRouter.patch('/host/stations/:id/publish', requireRole('HOST'), async (req, res) => {
+  const hostProfile = await prisma.hostProfile.findUnique({ where: { userId: req.user!.id } });
+  if (!hostProfile) return res.status(404).json({ error: 'Host profile not found' });
+
+  const station = await prisma.station.findFirst({ where: { id: req.params.id, deletedAt: null } });
+  if (!station || station.hostId !== hostProfile.id) {
+    return res.status(404).json({ error: 'Station not found' });
+  }
+
+  const missing: string[] = [];
+  if (!station.stationName) missing.push('stationName');
+  if (!station.address) missing.push('address');
+  if (!station.chargerType) missing.push('chargerType');
+  if (!station.powerKw) missing.push('powerKw');
+  if (!station.pricePerKwh) missing.push('pricePerKwh');
+  if (station.latitude === undefined || station.longitude === undefined) missing.push('location');
+
+  if (missing.length > 0) {
+    return res.status(400).json({
+      error: 'Station is missing required fields to publish',
+      missing,
+    });
+  }
+
+  const updated = await prisma.station.update({
+    where: { id: station.id },
+    data: { status: 'PUBLISHED' },
+  });
+
+  res.json({
+    ...serializeStation(updated),
+    message: 'Station published successfully.',
   });
 });
 
@@ -267,16 +354,24 @@ stationsRouter.post('/stations/:id/intent', requireRole('DRIVER'), async (req, r
   });
 });
 
-// GET /api/v1/stations/{id} — single station detail
+// GET /api/v1/stations/{id} — single station detail. DRAFT stations 404 here
+// too -- a station isn't real to a driver until its host publishes it.
 stationsRouter.get('/stations/:id', async (req, res) => {
-  const station = await prisma.station.findFirst({ where: { id: req.params.id, deletedAt: null } });
+  const station = await prisma.station.findFirst({
+    where: { id: req.params.id, deletedAt: null, status: 'PUBLISHED' },
+  });
   if (!station) return res.status(404).json({ error: 'Station not found' });
   res.json(serializeStation(station));
 });
 
-// GET /api/v1/stations/{id}/qr-validate — lock-state check before payment
+// GET /api/v1/stations/{id}/qr-validate — lock-state check before payment.
+// Same DRAFT-is-invisible-to-drivers rule as above: a QR code printed for a
+// draft station (shouldn't happen, but just in case) can't be scanned into a
+// working flow until it's published.
 stationsRouter.get('/stations/:id/qr-validate', async (req, res) => {
-  const station = await prisma.station.findFirst({ where: { id: req.params.id, deletedAt: null } });
+  const station = await prisma.station.findFirst({
+    where: { id: req.params.id, deletedAt: null, status: 'PUBLISHED' },
+  });
   if (!station) return res.status(404).json({ error: 'Station not found' });
 
   if (station.isAvailable) {

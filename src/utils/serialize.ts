@@ -9,14 +9,27 @@ export function serializeStation(
     id: s.id,
     hostId: s.hostId,
     stationName: s.stationName,
+    description: s.description,
     address: s.address,
     pricePerKwh: s.pricePerKwh,
     isAvailable: s.isAvailable,
+    // Derived, not stored: true only while a session is actually ACTIVE right
+    // now. Distinct from isAvailable (host-controlled pause) and status
+    // (draft/published) -- callers that need this should use the dedicated
+    // /qr-validate or booking lookups; this field is intentionally omitted
+    // here to avoid an extra query on every list endpoint. See
+    // PlugsPoint_Host_Station_Management_Prompt.md for the full status model.
     chargerType: s.chargerType,
     powerKw: s.powerKw,
     latitude: s.latitude,
     longitude: s.longitude,
     imageUrl: s.imageUrl,
+    photos: s.photos,
+    amenities: s.amenities,
+    is24x7: s.is24x7,
+    openTime: s.openTime,
+    closeTime: s.closeTime,
+    status: s.status,
     ...(extra?.distance !== undefined ? { distance: extra.distance } : {}),
   };
 }

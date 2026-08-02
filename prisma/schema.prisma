@@ -73,14 +73,21 @@ model Station {
   hostId      String
   host        HostProfile @relation(fields: [hostId], references: [id])
   stationName String
+  description String      @default("") // free-text finding instructions, e.g. "Gate 2, second spot on the left"
   address     String      @default("")
   pricePerKwh Float
-  isAvailable Boolean     @default(true)
+  isAvailable Boolean     @default(true) // host-controlled pause/resume; NOT the same as "currently occupied" (derived from an ACTIVE booking)
   chargerType String      @default("Type 2")
   powerKw     Float       @default(11.0)
   latitude    Float
   longitude   Float
-  imageUrl    String?
+  imageUrl    String? // deprecated, kept for backward compatibility with older FE builds -- new code should use `photos`
+  photos      String[]    @default([])
+  amenities   String[]    @default([]) // e.g. "PARKING", "RESTROOM", "WAITING_AREA", "SECURITY", "COVERED", "FOOD_NEARBY", "WIFI"
+  is24x7      Boolean     @default(true)
+  openTime    String? // "HH:mm", only meaningful when is24x7 == false
+  closeTime   String? // "HH:mm", only meaningful when is24x7 == false
+  status      String      @default("PUBLISHED") // "DRAFT" | "PUBLISHED" -- defaults to PUBLISHED so existing hosts' stations keep working unchanged; new FE can explicitly create as DRAFT
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
   deletedAt   DateTime? // soft-delete marker -- see note on DELETE /api/v1/host/stations/{id}

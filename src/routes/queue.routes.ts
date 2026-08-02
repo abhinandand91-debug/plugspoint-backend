@@ -31,7 +31,9 @@ queueRouter.post('/:stationId/join', requireAuth, requireRole('DRIVER'), async (
   const driverId = req.user!.id;
   const estimatedArrivalMs = req.body?.estimatedArrival ?? Date.now();
 
-  const station = await prisma.station.findFirst({ where: { id: stationId, deletedAt: null } });
+  const station = await prisma.station.findFirst({
+    where: { id: stationId, deletedAt: null, status: 'PUBLISHED' },
+  });
   if (!station) return res.json({ success: false, error: 'Station not found' });
 
   await prisma.queue.upsert({
