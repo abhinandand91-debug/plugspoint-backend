@@ -1,0 +1,207 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Postgres for anything beyond a single local device — see
+// ChargeMate_Backend_Plan.md for why this was deferred until now. Point
+// DATABASE_URL at a local Postgres for dev (Docker, or a free Neon/Supabase/
+// Railway Postgres branch) — there's no SQLite fallback anymore, one
+// datasource is one less thing to keep in sync.
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  phone        String   @default("")
+  role         String // "DRIVER" | "HOST"
+  createdAt    DateTime @default(now())
+
+  driverProfile DriverProfile?
+  hostProfile   HostProfile?
+  evProfiles    EVProfile[]
+  bookings      Booking[]
+  walletTxns    WalletTransaction[]
+  intents       StationIntent[]
+  queueEntries  Queue[]
+  payments      Payment[]
+  deviceTokens  DeviceToken[]
+}
+
+model DeviceToken {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  token     String   @unique
+  platform  String   @default("ANDROID")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model DriverProfile {
+  id            String @id @default(cuid())
+  userId        String @unique
+  user          User   @relation(fields: [userId], references: [id])
+  vehiclePlate  String @default("")
+  walletBalance Float  @default(50.0)
+}
+
+model HostProfile {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  user       User     @relation(fields: [userId], references: [id])
+  rating     Float    @default(4.8)
+  joinedDate DateTime @default(now())
+
+  stations Station[]
+}
+
+// ---------------------------------------------------------------------------
+// Stations
+// ---------------------------------------------------------------------------
+
+model Station {
+  id          String      @id @default(cuid())
+  hostId      String
+  host        HostProfile @relation(fields: [hostId], references: [id])
+  stationName String
+  address     String      @default("")
+  pricePerKwh Float
+  isAvailable Boolean     @default(true)
+  chargerType String      @default("Type 2")
+  powerKw     Float       @default(11.0)
+  latitude    Float
+  longitude   Float
+  imageUrl    String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  deletedAt   DateTime? // soft-delete marker -- see note on DELETE /api/v1/host/stations/{id}
+
+  bookings Booking[]
+  queues   Queue[]
+  intents  StationIntent[]
+}
+
+model StationIntent {
+  id        String   @id @default(cuid())
+  stationId String
+  station   Station  @relation(fields: [stationId], references: [id])
+  driverId  String
+  driver    User     @relation(fields: [driverId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([stationId, driverId])
+}
+
+// ---------------------------------------------------------------------------
+// EVs
+// ---------------------------------------------------------------------------
+
+model EVModel {
+  id           String @id @default(cuid())
+  brand        String
+  model        String
+  variant      String
+  connectors   String // JSON-encoded string array
+  maxACPowerKw Float
+  maxDCPowerKw Float
+}
+
+model EVProfile {
+  id           String @id @default(cuid())
+  userId       String
+  user         User   @relation(fields: [userId], references: [id])
+  brand        String
+  model        String
+  variant      String
+  connectors   String // JSON-encoded string array
+  maxACPowerKw Float
+  maxDCPowerKw Float
+}
+
+// ---------------------------------------------------------------------------
+// Charging sessions & wallet
+//
+// This used to be a pre-booking model (PENDING -> host-approves -> HOLD,
+// wallet locked at creation). That's not how the product actually works:
+// there's no advance reservation. A driver either walks up to a free
+// station or joins its physical queue (see Queue below); a Booking row
+// only gets created the moment charging actually starts. Access is
+// enforced by station.isAvailable + queue position, not by an approval
+// step here.
+// ---------------------------------------------------------------------------
+
+model Booking {
+  id            String    @id @default(cuid())
+  driverId      String
+  driver        User      @relation(fields: [driverId], references: [id])
+  stationId     String
+  station       Station   @relation(fields: [stationId], references: [id])
+  pricePerKwh   Float // snapshot of the station's rate at session start
+  chargingMode  String // "DURATION" | "AMOUNT"
+  targetMinutes Int? // set when chargingMode == DURATION
+  targetAmount  Float? // set when chargingMode == AMOUNT (also the hard rupee cap)
+  heldAmount    Float // wallet amount reserved when the session started
+  kwhDelivered  Float     @default(0) // updated live from OCPP MeterValues
+  finalAmount   Float? // computed from kwhDelivered once the session ends
+  totalAmount   Float // current best-known cost estimate; == finalAmount once set
+  bookingStatus String    @default("ACTIVE") // ACTIVE | COMPLETED | CANCELLED
+  startedAt     DateTime  @default(now())
+  endedAt       DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model WalletTransaction {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  amount    Float // positive = credit, negative = debit
+  type      String // "TOPUP" | "BOOKING_CHARGE" | "REFUND"
+  bookingId String?
+  createdAt DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Payments (Razorpay wallet top-ups)
+// ---------------------------------------------------------------------------
+
+model Payment {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id])
+  provider          String   @default("RAZORPAY")
+  providerOrderId   String   @unique
+  providerPaymentId String?
+  amount            Float // rupees
+  currency          String   @default("INR")
+  status            String   @default("CREATED") // CREATED | PAID | FAILED
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Queueing (waitlist for an occupied station)
+// ---------------------------------------------------------------------------
+
+model Queue {
+  id               String   @id @default(cuid())
+  stationId        String
+  station          Station  @relation(fields: [stationId], references: [id])
+  driverId         String
+  driver           User     @relation(fields: [driverId], references: [id])
+  estimatedArrival DateTime
+  bumpCount        Int      @default(0)
+  locked           Boolean  @default(false)
+  createdAt        DateTime @default(now())
+
+  @@unique([stationId, driverId])
+}
