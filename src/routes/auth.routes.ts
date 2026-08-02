@@ -68,7 +68,7 @@ authRouter.post('/login', async (req, res) => {
     return res.status(401).json({ status: 'error', message: 'Invalid credentials' });
   }
 
-  const token = signToken({ sub: user.id, role: user.role as 'DRIVER' | 'HOST' });
+  const token = signToken({ sub: user.id, role: user.role as 'DRIVER' | 'HOST' | 'ADMIN' });
 
   res.json({
     status: 'success',

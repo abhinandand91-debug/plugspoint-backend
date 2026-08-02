@@ -8,7 +8,7 @@ declare global {
     interface Request {
       user?: {
         id: string;
-        role: 'DRIVER' | 'HOST';
+        role: 'DRIVER' | 'HOST' | 'ADMIN';
       };
     }
   }
@@ -36,7 +36,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
 }
 
 /** Use after requireAuth to restrict a route to one role. */
-export function requireRole(role: 'DRIVER' | 'HOST') {
+export function requireRole(role: 'DRIVER' | 'HOST' | 'ADMIN') {
   return (req: Request, res: Response, next: NextFunction) => {
     if (req.user?.role !== role) {
       return res.status(403).json({ error: `This endpoint requires the ${role} role` });

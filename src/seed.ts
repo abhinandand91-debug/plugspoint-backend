@@ -50,6 +50,22 @@ async function main() {
     },
   });
 
+  // No public path creates an ADMIN account (POST /auth/register rejects
+  // role: "ADMIN" on purpose), so the seed script is the only place one gets
+  // created for local/fresh-database testing. For an existing database that
+  // already has real data, don't re-run this whole seed script (it wipes
+  // everything above) -- promote a user by hand instead, e.g. a one-off
+  // `npx prisma studio` edit or a small standalone script that just does
+  // prisma.user.update({ where: { email: '...' }, data: { role: 'ADMIN' } }).
+  await prisma.user.create({
+    data: {
+      email: 'admin@plugspoint.com',
+      passwordHash,
+      name: 'PlugsPoint Admin',
+      role: 'ADMIN',
+    },
+  });
+
   const hostProfile = await prisma.hostProfile.findUniqueOrThrow({ where: { userId: hostUser.id } });
 
   await prisma.station.createMany({

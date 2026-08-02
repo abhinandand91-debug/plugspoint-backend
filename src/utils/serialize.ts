@@ -30,6 +30,7 @@ export function serializeStation(
     openTime: s.openTime,
     closeTime: s.closeTime,
     status: s.status,
+    rejectionReason: s.rejectionReason,
     ...(extra?.distance !== undefined ? { distance: extra.distance } : {}),
   };
 }

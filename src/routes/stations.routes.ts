@@ -83,7 +83,47 @@ stationsRouter.get('/host/stations', requireRole('HOST'), async (req, res) => {
   if (!hostProfile) return res.status(404).json({ error: 'Host profile not found' });
 
   const stations = await prisma.station.findMany({ where: { hostId: hostProfile.id, deletedAt: null } });
-  res.json(stations.map((s) => serializeStation(s)));
+
+  // A PUBLISHED station's edits queue up as a StationRevision instead of
+  // changing the live row (see PUT below) -- surface that pending edit here
+  // so the host's own list can show "edit under review" rather than the
+  // edit silently vanishing from their view once submitted.
+  const pendingRevisions = await prisma.stationRevision.findMany({
+    where: { stationId: { in: stations.map((s) => s.id) }, status: 'PENDING' },
+    orderBy: { createdAt: 'desc' },
+  });
+  const pendingByStation = new Map(pendingRevisions.map((r) => [r.stationId, r]));
+
+  res.json(
+    stations.map((s) => {
+      const pending = pendingByStation.get(s.id);
+      return {
+        ...serializeStation(s),
+        ...(pending
+          ? {
+              pendingRevision: {
+                id: pending.id,
+                stationName: pending.stationName,
+                description: pending.description,
+                address: pending.address,
+                pricePerKwh: pending.pricePerKwh,
+                chargerType: pending.chargerType,
+                powerKw: pending.powerKw,
+                latitude: pending.latitude,
+                longitude: pending.longitude,
+                imageUrl: pending.imageUrl,
+                photos: pending.photos,
+                amenities: pending.amenities,
+                is24x7: pending.is24x7,
+                openTime: pending.openTime,
+                closeTime: pending.closeTime,
+                submittedAt: pending.createdAt.toISOString(),
+              },
+            }
+          : {}),
+      };
+    }),
+  );
 });
 
 // POST /api/v1/host/stations — register a new station
@@ -148,7 +188,21 @@ stationsRouter.post('/host/stations', requireRole('HOST'), async (req, res) => {
   res.status(201).json(serializeStation(station));
 });
 
-// PUT /api/v1/host/stations/{id} — update station details
+// ---------------------------------------------------------------------------
+// PUT /api/v1/host/stations/{id} — update station details.
+//
+// Branches on the station's current status:
+//   - DRAFT / PENDING_REVIEW / REJECTED (never successfully published, or
+//     rejected and not yet re-submitted): nothing live to protect yet, so
+//     the edit applies directly to the Station row, same as before.
+//   - PUBLISHED: the station has an approved, live version drivers can see
+//     right now. Editing it does NOT touch that live row -- it creates (or
+//     updates, if one's already pending) a StationRevision holding the
+//     proposed values. Drivers keep seeing the old, already-approved
+//     details until an admin approves the revision, at which point it's
+//     copied onto the live row. This is the "edit + republish to review"
+//     flow requested for already-published stations.
+// ---------------------------------------------------------------------------
 stationsRouter.put('/host/stations/:id', requireRole('HOST'), async (req, res) => {
   const hostProfile = await prisma.hostProfile.findUnique({ where: { userId: req.user!.id } });
   if (!hostProfile) return res.status(404).json({ error: 'Host profile not found' });
@@ -176,6 +230,48 @@ stationsRouter.put('/host/stations/:id', requireRole('HOST'), async (req, res) =
     closeTime,
   } = req.body ?? {};
 
+  if (station.status === 'PUBLISHED') {
+    // isAvailable (host pause/resume) is the one field that's fine to apply
+    // immediately even on a published station -- it's not "content" a
+    // reviewer needs to check, just whether the station is open for
+    // business right now. Everything else queues as a revision.
+    if (isAvailable !== undefined) {
+      await prisma.station.update({ where: { id: station.id }, data: { isAvailable } });
+    }
+
+    const existingRevision = await prisma.stationRevision.findFirst({
+      where: { stationId: station.id, status: 'PENDING' },
+    });
+
+    const revisionData = {
+      stationName: stationName ?? existingRevision?.stationName ?? station.stationName,
+      description: description ?? existingRevision?.description ?? station.description,
+      address: address ?? existingRevision?.address ?? station.address,
+      pricePerKwh: pricePerKwh ?? existingRevision?.pricePerKwh ?? station.pricePerKwh,
+      chargerType: chargerType ?? existingRevision?.chargerType ?? station.chargerType,
+      powerKw: powerKw ?? existingRevision?.powerKw ?? station.powerKw,
+      latitude: latitude ?? existingRevision?.latitude ?? station.latitude,
+      longitude: longitude ?? existingRevision?.longitude ?? station.longitude,
+      imageUrl: imageUrl !== undefined ? imageUrl : (existingRevision?.imageUrl ?? station.imageUrl),
+      photos: Array.isArray(photos) ? photos : (existingRevision?.photos ?? station.photos),
+      amenities: Array.isArray(amenities) ? amenities : (existingRevision?.amenities ?? station.amenities),
+      is24x7: is24x7 ?? existingRevision?.is24x7 ?? station.is24x7,
+      openTime: openTime !== undefined ? openTime : (existingRevision?.openTime ?? station.openTime),
+      closeTime: closeTime !== undefined ? closeTime : (existingRevision?.closeTime ?? station.closeTime),
+    };
+
+    const revision = existingRevision
+      ? await prisma.stationRevision.update({ where: { id: existingRevision.id }, data: revisionData })
+      : await prisma.stationRevision.create({ data: { stationId: station.id, ...revisionData } });
+
+    return res.json({
+      ...serializeStation(station), // unchanged, still what drivers see
+      pendingRevision: { id: revision.id, submittedAt: revision.createdAt.toISOString() },
+      message:
+        'This station is already live, so your changes have been submitted for review rather than applied immediately. Drivers will keep seeing the current approved details until the PlugsPoint team approves this edit.',
+    });
+  }
+
   const updated = await prisma.station.update({
     where: { id: station.id },
     data: {
@@ -183,8 +279,6 @@ stationsRouter.put('/host/stations/:id', requireRole('HOST'), async (req, res) =
       ...(description !== undefined ? { description } : {}),
       ...(address !== undefined ? { address } : {}),
       ...(pricePerKwh !== undefined ? { pricePerKwh } : {}),
-      // Manual host pause/resume -- kept separate from the publish endpoint
-      // below, which controls draft/published visibility instead.
       ...(isAvailable !== undefined ? { isAvailable } : {}),
       ...(chargerType !== undefined ? { chargerType } : {}),
       ...(powerKw !== undefined ? { powerKw } : {}),
@@ -206,11 +300,17 @@ stationsRouter.put('/host/stations/:id', requireRole('HOST'), async (req, res) =
 });
 
 // ---------------------------------------------------------------------------
-// PATCH /api/v1/host/stations/{id}/publish — move a station from DRAFT to
-// PUBLISHED. Gated on the same required fields the Add Station form collects
-// (name, location, charger type, power, price) so a host can't publish a
-// half-finished listing by accident; everything else (photos, amenities,
-// hours) stays optional.
+// PATCH /api/v1/host/stations/{id}/publish — submit a station for the
+// PlugsPoint team's review. Moves DRAFT or REJECTED -> PENDING_REVIEW; an
+// admin then approves (-> PUBLISHED, now visible to drivers) or rejects
+// (-> REJECTED, with a reason) via the admin routes below. Gated on the same
+// required fields the Add Station form collects (name, location, charger
+// type, power, price) so a host can't submit a half-finished listing;
+// everything else (photos, amenities, hours) stays optional.
+//
+// Calling this on an already-PUBLISHED station is a no-op error -- editing a
+// live station goes through PUT above instead, which queues a
+// StationRevision rather than re-submitting the whole station.
 // ---------------------------------------------------------------------------
 stationsRouter.patch('/host/stations/:id/publish', requireRole('HOST'), async (req, res) => {
   const hostProfile = await prisma.hostProfile.findUnique({ where: { userId: req.user!.id } });
@@ -219,6 +319,13 @@ stationsRouter.patch('/host/stations/:id/publish', requireRole('HOST'), async (r
   const station = await prisma.station.findFirst({ where: { id: req.params.id, deletedAt: null } });
   if (!station || station.hostId !== hostProfile.id) {
     return res.status(404).json({ error: 'Station not found' });
+  }
+
+  if (station.status === 'PUBLISHED') {
+    return res.status(409).json({ error: 'Station is already published. Edit it instead to submit changes for review.' });
+  }
+  if (station.status === 'PENDING_REVIEW') {
+    return res.status(409).json({ error: 'Station is already awaiting review.' });
   }
 
   const missing: string[] = [];
@@ -231,19 +338,19 @@ stationsRouter.patch('/host/stations/:id/publish', requireRole('HOST'), async (r
 
   if (missing.length > 0) {
     return res.status(400).json({
-      error: 'Station is missing required fields to publish',
+      error: 'Station is missing required fields to submit for review',
       missing,
     });
   }
 
   const updated = await prisma.station.update({
     where: { id: station.id },
-    data: { status: 'PUBLISHED' },
+    data: { status: 'PENDING_REVIEW', rejectionReason: null },
   });
 
   res.json({
     ...serializeStation(updated),
-    message: 'Station published successfully.',
+    message: 'Station submitted for review. The PlugsPoint team will verify the details before it goes live to drivers.',
   });
 });
 

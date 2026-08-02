@@ -10,6 +10,7 @@ import { evModelsRouter, evProfilesRouter } from './routes/ev.routes';
 import { queueRouter } from './routes/queue.routes';
 import { paymentsRouter } from './routes/payments.routes';
 import { notificationsRouter } from './routes/notifications.routes';
+import { adminRouter } from './routes/admin.routes';
 import { attachLiveSessionSocket } from './lib/liveSessionSocket';
 import './lib/firebase'; // side-effect: initializes firebase-admin if a service account is present
 
@@ -42,6 +43,7 @@ app.use('/api/v1/wallet', walletRouter);
 app.use('/api/v1/queue', queueRouter);
 app.use('/api/v1/payments', paymentsRouter);
 app.use('/api/v1/notifications', notificationsRouter);
+app.use('/api/v1/admin', adminRouter); // station review queue only, for now — see admin.routes.ts
 
 // These two are intentionally NOT under /api/v1 — see ev.routes.ts for why.
 app.use('/', evModelsRouter);

@@ -87,14 +87,70 @@ model Station {
   is24x7      Boolean     @default(true)
   openTime    String? // "HH:mm", only meaningful when is24x7 == false
   closeTime   String? // "HH:mm", only meaningful when is24x7 == false
-  status      String      @default("PUBLISHED") // "DRAFT" | "PUBLISHED" -- defaults to PUBLISHED so existing hosts' stations keep working unchanged; new FE can explicitly create as DRAFT
+  // "DRAFT" | "PENDING_REVIEW" | "PUBLISHED" | "REJECTED".
+  // Defaults to PUBLISHED so every station that existed before this review
+  // workflow was added keeps working/visible unchanged -- moderation is
+  // opt-in going forward via the DRAFT -> PENDING_REVIEW -> PUBLISHED path
+  // for anything created after this, not retroactive.
+  //
+  // Once a station has reached PUBLISHED at least once, it STAYS PUBLISHED
+  // (and stays visible to drivers with its current, last-approved field
+  // values) even while an edit is pending review -- see StationRevision
+  // below. status only moves to REJECTED for a station that has never yet
+  // been approved for the first time; a previously-approved station's edits
+  // going back for review never un-publish it, they just queue a revision.
+  status      String      @default("PUBLISHED")
+  rejectionReason String? // set when status == REJECTED (first-time submission only)
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
   deletedAt   DateTime? // soft-delete marker -- see note on DELETE /api/v1/host/stations/{id}
 
-  bookings Booking[]
-  queues   Queue[]
-  intents  StationIntent[]
+  bookings  Booking[]
+  queues    Queue[]
+  intents   StationIntent[]
+  revisions StationRevision[]
+}
+
+// ---------------------------------------------------------------------------
+// StationRevision -- a proposed edit to an already-PUBLISHED station, sitting
+// in a review queue. The live Station row is what drivers see and keeps
+// showing its last-approved values the whole time a revision is pending;
+// nothing here is visible to drivers until an admin approves it, at which
+// point the approved fields get copied onto the live Station row.
+//
+// Only PUBLISHED stations go through this table. A DRAFT, PENDING_REVIEW, or
+// REJECTED station (i.e. one that's never been live yet) is edited directly
+// on the Station row itself -- there's no "previous approved version" to
+// protect yet, so there's nothing to keep showing.
+// ---------------------------------------------------------------------------
+model StationRevision {
+  id          String    @id @default(cuid())
+  stationId   String
+  station     Station   @relation(fields: [stationId], references: [id])
+  status      String    @default("PENDING") // "PENDING" | "APPROVED" | "REJECTED"
+  reason      String? // set by admin when rejecting
+
+  // Proposed values -- every field a host can edit. Nullable/optional ones
+  // mirror the Station model; required ones always carry a value since the
+  // edit form always submits the full current+changed set, not a sparse
+  // patch (simplest to apply atomically on approval -- see admin.routes.ts).
+  stationName String
+  description String
+  address     String
+  pricePerKwh Float
+  chargerType String
+  powerKw     Float
+  latitude    Float
+  longitude   Float
+  imageUrl    String?
+  photos      String[]
+  amenities   String[]
+  is24x7      Boolean
+  openTime    String?
+  closeTime   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model StationIntent {

@@ -5,7 +5,7 @@ const JWT_EXPIRES_IN = '30d';
 
 export interface TokenPayload {
   sub: string; // userId
-  role: 'DRIVER' | 'HOST';
+  role: 'DRIVER' | 'HOST' | 'ADMIN';
 }
 
 export function signToken(payload: TokenPayload): string {
